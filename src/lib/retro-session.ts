@@ -12,6 +12,7 @@ export type RetroNote = {
 export type RetroSession = {
   id: string;
   durationMinutes: number;
+  spotifyPlaylistUrl: string | null;
   startedAt: number | null;
   status: "idle" | "running" | "ended";
   columns: Record<RetroColumn, RetroNote[]>;
@@ -62,6 +63,7 @@ function createDefaultSession(sessionId: string): RetroSession {
   return {
     id: sessionId,
     durationMinutes: DEFAULT_DURATION_MINUTES,
+    spotifyPlaylistUrl: null,
     startedAt: null,
     status: "idle",
     columns: {
@@ -81,9 +83,42 @@ function clampDurationMinutes(durationMinutes: number) {
   return Math.min(Math.max(Math.round(durationMinutes), 1), 120);
 }
 
+function normalizeSpotifyPlaylistUrl(value?: string | null) {
+  const playlistUrl = value?.trim();
+
+  if (!playlistUrl) {
+    return null;
+  }
+
+  const spotifyUriMatch = playlistUrl.match(
+    /^spotify:playlist:([a-zA-Z0-9]{16,64})$/,
+  );
+
+  if (spotifyUriMatch) {
+    return `https://open.spotify.com/playlist/${spotifyUriMatch[1]}`;
+  }
+
+  try {
+    const url = new URL(playlistUrl);
+    const isSpotifyHost =
+      url.hostname === "open.spotify.com" ||
+      url.hostname.endsWith(".open.spotify.com");
+    const [, resource, playlistId] = url.pathname.split("/");
+
+    if (isSpotifyHost && resource === "playlist" && /^[a-zA-Z0-9]{16,64}$/.test(playlistId)) {
+      return `https://open.spotify.com/playlist/${playlistId}`;
+    }
+  } catch {
+    throw new Error("Enter a valid Spotify playlist URL.");
+  }
+
+  throw new Error("Enter a valid Spotify playlist URL.");
+}
+
 function normalizeSession(session: RetroSession): RetroSession {
   const normalizedSession: RetroSession = {
     ...session,
+    spotifyPlaylistUrl: normalizeSpotifyPlaylistUrl(session.spotifyPlaylistUrl),
     columns: {
       wentWell: session.columns.wentWell.map(normalizeNote),
       needsImprovement: session.columns.needsImprovement.map(normalizeNote),
@@ -160,6 +195,7 @@ export async function getSession(sessionId: string) {
 export async function configureSession(
   sessionId: string,
   durationMinutes: number,
+  spotifyPlaylistUrl?: string | null,
 ) {
   const session = await getSession(sessionId);
 
@@ -170,6 +206,10 @@ export async function configureSession(
   return saveSession({
     ...session,
     durationMinutes: clampDurationMinutes(durationMinutes),
+    spotifyPlaylistUrl:
+      spotifyPlaylistUrl === undefined
+        ? session.spotifyPlaylistUrl
+        : normalizeSpotifyPlaylistUrl(spotifyPlaylistUrl),
   });
 }
 

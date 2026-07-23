@@ -1,6 +1,13 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import {
+  FormEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useRouter } from "next/navigation";
 import type { RetroColumn, RetroSession } from "@/lib/retro-session";
 
@@ -41,6 +48,33 @@ function createSessionId() {
   return crypto.randomUUID().replace(/-/g, "").slice(0, 12);
 }
 
+function getSpotifyPlaylistId(playlistUrl: string | null | undefined) {
+  if (!playlistUrl) {
+    return null;
+  }
+
+  const spotifyUriMatch = playlistUrl.match(
+    /^spotify:playlist:([a-zA-Z0-9]{16,64})$/,
+  );
+
+  if (spotifyUriMatch) {
+    return spotifyUriMatch[1];
+  }
+
+  try {
+    const url = new URL(playlistUrl);
+    const [, resource, playlistId] = url.pathname.split("/");
+
+    if (resource === "playlist" && /^[a-zA-Z0-9]{16,64}$/.test(playlistId)) {
+      return playlistId;
+    }
+  } catch {
+    return null;
+  }
+
+  return null;
+}
+
 type RetroBoardProps = {
   initialSessionId: string;
 };
@@ -51,14 +85,43 @@ type EditingNote = {
   text: string;
 };
 
+type SpotifyEmbedController = {
+  addListener: (event: string, callback: () => void) => void;
+  destroy: () => void;
+  loadEntity: (spotifyUriOrUrl: string) => void;
+  pause: () => void;
+  play: () => void;
+  resume: () => void;
+};
+
+type SpotifyIframeApi = {
+  createController: (
+    element: HTMLElement,
+    options: { height: number | string; url: string; width: number | string },
+    callback: (controller: SpotifyEmbedController) => void,
+  ) => void;
+};
+
+declare global {
+  interface Window {
+    onSpotifyIframeApiReady?: (spotifyIframeApi: SpotifyIframeApi) => void;
+    SpotifyIframeApi?: SpotifyIframeApi;
+  }
+}
+
 export function RetroBoard({ initialSessionId }: RetroBoardProps) {
   const router = useRouter();
+  const spotifyEmbedContainerRef = useRef<HTMLDivElement | null>(null);
+  const spotifyControllerRef = useRef<SpotifyEmbedController | null>(null);
+  const lastPlaybackStartedAtRef = useRef<number | null>(null);
   const [sessionId, setSessionId] = useState(() =>
     normalizeSessionId(initialSessionId),
   );
   const [sessionInput, setSessionInput] = useState("");
+  const [newSessionPlaylistInput, setNewSessionPlaylistInput] = useState("");
   const [session, setSession] = useState<RetroSession | null>(null);
   const [durationMinutes, setDurationMinutes] = useState(10);
+  const [spotifyPlaylistInput, setSpotifyPlaylistInput] = useState("");
   const [now, setNow] = useState(0);
   const [drafts, setDrafts] = useState<Record<RetroColumn, string>>({
     wentWell: "",
@@ -91,11 +154,17 @@ export function RetroBoard({ initialSessionId }: RetroBoardProps) {
 
     setSession(data.session);
     setDurationMinutes(data.session.durationMinutes);
+    setSpotifyPlaylistInput(data.session.spotifyPlaylistUrl ?? "");
   }, [sessionId]);
 
   async function updateSession(
     payload:
-      | { action: "configure" | "start"; durationMinutes: number }
+      | {
+          action: "configure";
+          durationMinutes: number;
+          spotifyPlaylistUrl?: string | null;
+        }
+      | { action: "start"; durationMinutes: number }
       | { action: "stop" }
       | { action: "reset" }
       | { action: "addNote"; column: RetroColumn; text: string }
@@ -129,6 +198,7 @@ export function RetroBoard({ initialSessionId }: RetroBoardProps) {
 
       setSession(data.session);
       setDurationMinutes(data.session.durationMinutes);
+      setSpotifyPlaylistInput(data.session.spotifyPlaylistUrl ?? "");
     } catch (sessionError) {
       setError(
         sessionError instanceof Error && sessionError.message
@@ -215,12 +285,120 @@ export function RetroBoard({ initialSessionId }: RetroBoardProps) {
   }, [now, session]);
 
   const canAddNotes = Boolean(session && session.status === "running" && remainingMs > 0);
+  const spotifyPlaylistId = useMemo(
+    () => getSpotifyPlaylistId(session?.spotifyPlaylistUrl),
+    [session?.spotifyPlaylistUrl],
+  );
   const statusText =
     session?.status === "running"
       ? "Collecting notes"
       : session?.status === "ended"
         ? "Timer ended"
         : "Waiting to start";
+
+  const playSpotifyPlaylist = useCallback(() => {
+    const controller = spotifyControllerRef.current;
+
+    if (!controller) {
+      return;
+    }
+
+    controller.play();
+    controller.resume();
+  }, []);
+
+  useEffect(() => {
+    if (!spotifyPlaylistId || !session?.spotifyPlaylistUrl) {
+      spotifyControllerRef.current?.destroy();
+      spotifyControllerRef.current = null;
+      return;
+    }
+
+    let isCancelled = false;
+
+    function createSpotifyController(spotifyIframeApi: SpotifyIframeApi) {
+      const container = spotifyEmbedContainerRef.current;
+
+      if (!container || !session?.spotifyPlaylistUrl) {
+        return;
+      }
+
+      const existingController = spotifyControllerRef.current;
+
+      if (existingController) {
+        existingController.loadEntity(session.spotifyPlaylistUrl);
+        return;
+      }
+
+      spotifyIframeApi.createController(
+        container,
+        {
+          height: 152,
+          url: session.spotifyPlaylistUrl,
+          width: "100%",
+        },
+        (controller) => {
+          if (isCancelled) {
+            controller.destroy();
+            return;
+          }
+
+          spotifyControllerRef.current = controller;
+
+          controller.addListener("ready", () => {
+            if (session.status === "running") {
+              playSpotifyPlaylist();
+            }
+          });
+        },
+      );
+    }
+
+    if (window.SpotifyIframeApi) {
+      createSpotifyController(window.SpotifyIframeApi);
+      return () => {
+        isCancelled = true;
+      };
+    }
+
+    const previousReadyHandler = window.onSpotifyIframeApiReady;
+
+    window.onSpotifyIframeApiReady = (spotifyIframeApi) => {
+      window.SpotifyIframeApi = spotifyIframeApi;
+      previousReadyHandler?.(spotifyIframeApi);
+      createSpotifyController(spotifyIframeApi);
+    };
+
+    if (!document.querySelector('script[src="https://open.spotify.com/embed/iframe-api/v1"]')) {
+      const script = document.createElement("script");
+
+      script.async = true;
+      script.src = "https://open.spotify.com/embed/iframe-api/v1";
+      document.body.appendChild(script);
+    }
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [
+    playSpotifyPlaylist,
+    session?.spotifyPlaylistUrl,
+    session?.status,
+    spotifyPlaylistId,
+  ]);
+
+  useEffect(() => {
+    if (
+      session?.status !== "running" ||
+      !session.startedAt ||
+      lastPlaybackStartedAtRef.current === session.startedAt
+    ) {
+      return;
+    }
+
+    lastPlaybackStartedAtRef.current = session.startedAt;
+    playSpotifyPlaylist();
+  }, [playSpotifyPlaylist, session?.startedAt, session?.status]);
 
   function handleDurationChange(nextDuration: number) {
     const safeDuration = Math.min(Math.max(nextDuration, 1), 120);
@@ -229,6 +407,37 @@ export function RetroBoard({ initialSessionId }: RetroBoardProps) {
 
     if (session?.status !== "running") {
       updateSession({ action: "configure", durationMinutes: safeDuration });
+    }
+  }
+
+  function handleSpotifyConfigure(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+
+    if (session?.status === "running") {
+      return;
+    }
+
+    updateSession({
+      action: "configure",
+      durationMinutes,
+      spotifyPlaylistUrl: spotifyPlaylistInput,
+    });
+  }
+
+  function handleTimerToggle() {
+    if (session?.status === "running") {
+      updateSession({ action: "stop" });
+      spotifyControllerRef.current?.pause();
+      return;
+    }
+
+    playSpotifyPlaylist();
+    updateSession({ action: "start", durationMinutes });
+  }
+
+  function handleTimerPointerDown() {
+    if (session?.status !== "running") {
+      playSpotifyPlaylist();
     }
   }
 
@@ -341,6 +550,46 @@ export function RetroBoard({ initialSessionId }: RetroBoardProps) {
     router.push(`/${encodeURIComponent(safeSessionId)}`);
   }
 
+  async function handleCreateSession() {
+    const nextSessionId = createSessionId();
+
+    setIsSaving(true);
+    setError("");
+
+    try {
+      const response = await fetch("/api/session", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "configure",
+          durationMinutes,
+          sessionId: nextSessionId,
+          spotifyPlaylistUrl: newSessionPlaylistInput,
+        }),
+      });
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.error ?? "Unable to create the retro session.");
+      }
+
+      setSession(data.session);
+      setDurationMinutes(data.session.durationMinutes);
+      setSpotifyPlaylistInput(data.session.spotifyPlaylistUrl ?? "");
+      setNewSessionPlaylistInput("");
+      setSessionId(nextSessionId);
+      router.push(`/${encodeURIComponent(nextSessionId)}`);
+    } catch (sessionError) {
+      setError(
+        sessionError instanceof Error && sessionError.message
+          ? sessionError.message
+          : "Unable to create the retro session.",
+      );
+    } finally {
+      setIsSaving(false);
+    }
+  }
+
   function handleJoinSession(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     openSession(sessionInput);
@@ -359,12 +608,25 @@ export function RetroBoard({ initialSessionId }: RetroBoardProps) {
 
           <div className="mt-6 grid gap-3">
             <button
-              className="h-11 rounded-md bg-stone-950 px-4 text-sm font-semibold text-white transition hover:bg-stone-800"
-              onClick={() => openSession(createSessionId())}
+              className="h-11 rounded-md bg-stone-950 px-4 text-sm font-semibold text-white transition hover:bg-stone-800 disabled:cursor-not-allowed disabled:bg-stone-400"
+              disabled={isSaving}
+              onClick={handleCreateSession}
               type="button"
             >
-              Start session
+              {isSaving ? "Creating..." : "Start session"}
             </button>
+
+            <label className="grid gap-1 text-sm font-medium text-stone-700">
+              Spotify playlist (optional)
+              <input
+                className="h-11 rounded-md border border-stone-300 px-3 text-base outline-none transition focus:border-stone-950"
+                onChange={(event) =>
+                  setNewSessionPlaylistInput(event.currentTarget.value)
+                }
+                placeholder="https://open.spotify.com/playlist/..."
+                value={newSessionPlaylistInput}
+              />
+            </label>
 
             <form className="grid gap-2" onSubmit={handleJoinSession}>
               <label className="grid gap-1 text-sm font-medium text-stone-700">
@@ -439,13 +701,8 @@ export function RetroBoard({ initialSessionId }: RetroBoardProps) {
             <button
               className="h-10 rounded-md bg-stone-950 px-4 text-sm font-semibold text-white transition hover:bg-stone-800 disabled:cursor-not-allowed disabled:bg-stone-400"
               disabled={isSaving}
-              onClick={() =>
-                updateSession(
-                  session?.status === "running"
-                    ? { action: "stop" }
-                    : { action: "start", durationMinutes },
-                )
-              }
+              onClick={handleTimerToggle}
+              onPointerDown={handleTimerPointerDown}
               type="button"
             >
               {session?.status === "running" ? "Stop timer" : "Start timer"}
@@ -458,6 +715,30 @@ export function RetroBoard({ initialSessionId }: RetroBoardProps) {
             >
               Export PDF
             </button>
+            <form
+              className="grid gap-2 sm:col-span-3 sm:grid-cols-[1fr_auto] sm:items-end"
+              onSubmit={handleSpotifyConfigure}
+            >
+              <label className="grid gap-1 text-sm font-medium text-stone-700">
+                Spotify playlist
+                <input
+                  className="h-10 min-w-0 rounded-md border border-stone-300 px-3 text-sm outline-none transition focus:border-stone-950 disabled:bg-stone-100"
+                  disabled={session?.status === "running" || isSaving}
+                  onChange={(event) =>
+                    setSpotifyPlaylistInput(event.currentTarget.value)
+                  }
+                  placeholder="https://open.spotify.com/playlist/..."
+                  value={spotifyPlaylistInput}
+                />
+              </label>
+              <button
+                className="h-10 rounded-md border border-stone-300 px-4 text-sm font-semibold text-stone-800 transition hover:border-stone-950 disabled:cursor-not-allowed disabled:text-stone-400"
+                disabled={session?.status === "running" || isSaving}
+                type="submit"
+              >
+                Link playlist
+              </button>
+            </form>
           </div>
         </header>
 
@@ -477,6 +758,25 @@ export function RetroBoard({ initialSessionId }: RetroBoardProps) {
         <p className="text-sm font-medium text-stone-600">
           Sessions are stored for 30 days, then expire automatically.
         </p>
+
+        {spotifyPlaylistId && session?.spotifyPlaylistUrl ? (
+          <section className="no-print grid gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+              <p className="font-semibold text-stone-700">Board playlist</p>
+              <a
+                className="font-semibold text-stone-800 underline-offset-4 hover:underline"
+                href={session.spotifyPlaylistUrl}
+                rel="noreferrer"
+                target="_blank"
+              >
+                Open in Spotify
+              </a>
+            </div>
+            <div className="overflow-hidden rounded-lg">
+              <div ref={spotifyEmbedContainerRef} />
+            </div>
+          </section>
+        ) : null}
 
         {error ? (
           <div className="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-800">

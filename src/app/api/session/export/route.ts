@@ -77,6 +77,9 @@ export async function GET(request: NextRequest) {
     y -= 4;
     drawLine(`Status: ${session.status}`);
     drawLine(`Timer interval: ${session.durationMinutes} minutes`);
+    if (session.spotifyPlaylistUrl) {
+      drawLine(`Spotify playlist: ${session.spotifyPlaylistUrl}`);
+    }
     drawLine(`Exported: ${new Date().toLocaleString("en-US")}`);
     y -= 10;
 

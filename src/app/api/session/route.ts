@@ -25,6 +25,7 @@ type SessionRequestBody = {
     | "toggleThumbsUp";
   sessionId?: string;
   durationMinutes?: number;
+  spotifyPlaylistUrl?: string | null;
   column?: RetroColumn;
   noteId?: string;
   participantId?: string;
@@ -64,7 +65,11 @@ export async function POST(request: NextRequest) {
 
     switch (body.action) {
       case "configure":
-        session = await configureSession(sessionId, Number(body.durationMinutes));
+        session = await configureSession(
+          sessionId,
+          Number(body.durationMinutes),
+          body.spotifyPlaylistUrl,
+        );
         break;
       case "start":
         session = await startSession(sessionId, Number(body.durationMinutes));
