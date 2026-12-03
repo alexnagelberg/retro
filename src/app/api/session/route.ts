@@ -25,6 +25,8 @@ type SessionRequestBody = {
     | "toggleThumbsUp";
   sessionId?: string;
   durationMinutes?: number;
+  timerEnabled?: boolean;
+  allowAdvanceNotes?: boolean;
   spotifyPlaylistUrl?: string | null;
   column?: RetroColumn;
   noteId?: string;
@@ -65,10 +67,17 @@ export async function POST(request: NextRequest) {
 
     switch (body.action) {
       case "configure":
+        if (
+          (body.timerEnabled !== undefined && typeof body.timerEnabled !== "boolean") ||
+          (body.allowAdvanceNotes !== undefined && typeof body.allowAdvanceNotes !== "boolean")
+        ) {
+          throw new Error("Session options must be true or false.");
+        }
         session = await configureSession(
           sessionId,
           Number(body.durationMinutes),
           body.spotifyPlaylistUrl,
+          { timerEnabled: body.timerEnabled, allowAdvanceNotes: body.allowAdvanceNotes },
         );
         break;
       case "start":

@@ -76,7 +76,7 @@ export async function GET(request: NextRequest) {
     drawLine(`Sprint Retro: ${session.id}`, { bold: true, size: 16 });
     y -= 4;
     drawLine(`Status: ${session.status}`);
-    drawLine(`Timer interval: ${session.durationMinutes} minutes`);
+    drawLine(session.timerEnabled ? `Timer interval: ${session.durationMinutes} minutes` : "Timer: No timer");
     if (session.spotifyPlaylistUrl) {
       drawLine(`Spotify playlist: ${session.spotifyPlaylistUrl}`);
     }

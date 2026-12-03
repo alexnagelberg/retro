@@ -12,6 +12,8 @@ export type RetroNote = {
 export type RetroSession = {
   id: string;
   durationMinutes: number;
+  timerEnabled: boolean;
+  allowAdvanceNotes: boolean;
   spotifyPlaylistUrl: string | null;
   startedAt: number | null;
   status: "idle" | "running" | "ended";
@@ -63,6 +65,8 @@ function createDefaultSession(sessionId: string): RetroSession {
   return {
     id: sessionId,
     durationMinutes: DEFAULT_DURATION_MINUTES,
+    timerEnabled: true,
+    allowAdvanceNotes: false,
     spotifyPlaylistUrl: null,
     startedAt: null,
     status: "idle",
@@ -118,6 +122,8 @@ function normalizeSpotifyPlaylistUrl(value?: string | null) {
 function normalizeSession(session: RetroSession): RetroSession {
   const normalizedSession: RetroSession = {
     ...session,
+    timerEnabled: session.timerEnabled ?? true,
+    allowAdvanceNotes: session.allowAdvanceNotes ?? false,
     spotifyPlaylistUrl: normalizeSpotifyPlaylistUrl(session.spotifyPlaylistUrl),
     columns: {
       wentWell: session.columns.wentWell.map(normalizeNote),
@@ -127,7 +133,11 @@ function normalizeSession(session: RetroSession): RetroSession {
     },
   };
 
-  if (normalizedSession.status !== "running" || !normalizedSession.startedAt) {
+  if (
+    !normalizedSession.timerEnabled ||
+    normalizedSession.status !== "running" ||
+    !normalizedSession.startedAt
+  ) {
     return normalizedSession;
   }
 
@@ -196,16 +206,19 @@ export async function configureSession(
   sessionId: string,
   durationMinutes: number,
   spotifyPlaylistUrl?: string | null,
+  options: { timerEnabled?: boolean; allowAdvanceNotes?: boolean } = {},
 ) {
   const session = await getSession(sessionId);
 
   if (session.status === "running") {
-    throw new Error("The timer is running, so the duration cannot be changed.");
+    throw new Error("The session is running, so its settings cannot be changed.");
   }
 
   return saveSession({
     ...session,
     durationMinutes: clampDurationMinutes(durationMinutes),
+    timerEnabled: options.timerEnabled ?? session.timerEnabled,
+    allowAdvanceNotes: options.allowAdvanceNotes ?? session.allowAdvanceNotes,
     spotifyPlaylistUrl:
       spotifyPlaylistUrl === undefined
         ? session.spotifyPlaylistUrl
@@ -256,8 +269,13 @@ export async function addNote(
 
   const session = await getSession(sessionId);
 
-  if (column !== "actionItems" && session.status !== "running") {
-    throw new Error("Notes can only be added while the timer is running.");
+  const canAddNotes =
+    session.status === "running" ||
+    (session.status === "idle" &&
+      (!session.timerEnabled || session.allowAdvanceNotes));
+
+  if (column !== "actionItems" && !canAddNotes) {
+    throw new Error("Notes can only be added during collection or when advance notes are enabled before starting.");
   }
 
   const text = noteText.trim();

@@ -119,6 +119,8 @@ export function RetroBoard({ initialSessionId }: RetroBoardProps) {
   );
   const [sessionInput, setSessionInput] = useState("");
   const [newSessionPlaylistInput, setNewSessionPlaylistInput] = useState("");
+  const [newSessionTimerEnabled, setNewSessionTimerEnabled] = useState(true);
+  const [newSessionAllowAdvanceNotes, setNewSessionAllowAdvanceNotes] = useState(false);
   const [session, setSession] = useState<RetroSession | null>(null);
   const [durationMinutes, setDurationMinutes] = useState(10);
   const [spotifyPlaylistInput, setSpotifyPlaylistInput] = useState("");
@@ -277,14 +279,18 @@ export function RetroBoard({ initialSessionId }: RetroBoardProps) {
   }, []);
 
   const remainingMs = useMemo(() => {
-    if (!session?.startedAt || session.status !== "running") {
+    if (!session?.timerEnabled || !session.startedAt || session.status !== "running") {
       return 0;
     }
 
     return session.startedAt + session.durationMinutes * 60 * 1000 - now;
   }, [now, session]);
 
-  const canAddNotes = Boolean(session && session.status === "running" && remainingMs > 0);
+  const canAddNotes = Boolean(
+    session &&
+      ((session.status === "running" && (!session.timerEnabled || remainingMs > 0)) ||
+        (session.status === "idle" && (!session.timerEnabled || session.allowAdvanceNotes))),
+  );
   const spotifyPlaylistId = useMemo(
     () => getSpotifyPlaylistId(session?.spotifyPlaylistUrl),
     [session?.spotifyPlaylistUrl],
@@ -293,8 +299,10 @@ export function RetroBoard({ initialSessionId }: RetroBoardProps) {
     session?.status === "running"
       ? "Collecting notes"
       : session?.status === "ended"
-        ? "Timer ended"
-        : "Waiting to start";
+        ? "Session ended"
+        : canAddNotes
+          ? "Open for advance notes"
+          : "Waiting to start";
 
   const playSpotifyPlaylist = useCallback(() => {
     const controller = spotifyControllerRef.current;
@@ -563,6 +571,8 @@ export function RetroBoard({ initialSessionId }: RetroBoardProps) {
         body: JSON.stringify({
           action: "configure",
           durationMinutes,
+          timerEnabled: newSessionTimerEnabled,
+          allowAdvanceNotes: newSessionAllowAdvanceNotes,
           sessionId: nextSessionId,
           spotifyPlaylistUrl: newSessionPlaylistInput,
         }),
@@ -607,13 +617,41 @@ export function RetroBoard({ initialSessionId }: RetroBoardProps) {
           </h1>
 
           <div className="mt-6 grid gap-3">
+            <label className="grid gap-1 text-sm font-medium text-stone-700">
+              Session timer
+              <select
+                aria-label="Session timer"
+                className="h-11 rounded-md border border-stone-300 bg-white px-3 text-base outline-none focus:border-stone-950"
+                disabled={isSaving}
+                onChange={(event) => setNewSessionTimerEnabled(event.currentTarget.value === "timed")}
+                value={newSessionTimerEnabled ? "timed" : "untimed"}
+              >
+                <option value="timed">Timed session</option>
+                <option value="untimed">No timer</option>
+              </select>
+            </label>
+            <label className="flex items-start gap-3 rounded-md border border-stone-200 p-3 text-sm text-stone-700">
+              <input
+                checked={!newSessionTimerEnabled || newSessionAllowAdvanceNotes}
+                className="mt-1 h-4 w-4 accent-stone-950"
+                disabled={isSaving || !newSessionTimerEnabled}
+                onChange={(event) => setNewSessionAllowAdvanceNotes(event.currentTarget.checked)}
+                type="checkbox"
+              />
+              <span>
+                <span className="block font-medium">Allow notes before starting</span>
+                <span className="text-stone-500">
+                  Add and edit items in advance. Untimed sessions always allow advance notes.
+                </span>
+              </span>
+            </label>
             <button
               className="h-11 rounded-md bg-stone-950 px-4 text-sm font-semibold text-white transition hover:bg-stone-800 disabled:cursor-not-allowed disabled:bg-stone-400"
               disabled={isSaving}
               onClick={handleCreateSession}
               type="button"
             >
-              {isSaving ? "Creating..." : "Start session"}
+              {isSaving ? "Creating..." : "Create session"}
             </button>
 
             <label className="grid gap-1 text-sm font-medium text-stone-700">
@@ -685,27 +723,37 @@ export function RetroBoard({ initialSessionId }: RetroBoardProps) {
 
           <div className="no-print grid gap-3 rounded-lg border border-stone-300 bg-white p-4 shadow-sm sm:grid-cols-[auto_auto_auto] sm:items-end">
             <label className="grid gap-1 text-sm font-medium text-stone-700">
-              Timer interval
-              <input
-                className="h-10 w-28 rounded-md border border-stone-300 px-3 text-base font-semibold outline-none transition focus:border-stone-950 disabled:bg-stone-100"
-                disabled={session?.status === "running" || isSaving}
-                min={1}
-                max={120}
-                type="number"
-                value={durationMinutes}
-                onChange={(event) =>
-                  handleDurationChange(Number(event.currentTarget.value))
-                }
-              />
+              {session?.timerEnabled === false ? "Session timer" : "Timer interval"}
+              {session?.timerEnabled === false ? (
+                <span className="flex h-10 items-center text-base font-semibold">No timer</span>
+              ) : (
+                <input
+                  className="h-10 w-28 rounded-md border border-stone-300 px-3 text-base font-semibold outline-none transition focus:border-stone-950 disabled:bg-stone-100"
+                  disabled={session?.status === "running" || isSaving}
+                  min={1}
+                  max={120}
+                  type="number"
+                  value={durationMinutes}
+                  onChange={(event) =>
+                    handleDurationChange(Number(event.currentTarget.value))
+                  }
+                />
+              )}
             </label>
             <button
               className="h-10 rounded-md bg-stone-950 px-4 text-sm font-semibold text-white transition hover:bg-stone-800 disabled:cursor-not-allowed disabled:bg-stone-400"
-              disabled={isSaving}
+              disabled={!session || isSaving}
               onClick={handleTimerToggle}
               onPointerDown={handleTimerPointerDown}
               type="button"
             >
-              {session?.status === "running" ? "Stop timer" : "Start timer"}
+              {session?.timerEnabled === false
+                ? session.status === "running"
+                  ? "End session"
+                  : "Start session"
+                : session?.status === "running"
+                  ? "Stop timer"
+                  : "Start timer"}
             </button>
             <button
               className="h-10 rounded-md border border-stone-300 px-4 text-sm font-semibold text-stone-800 transition hover:border-stone-950 disabled:cursor-not-allowed disabled:text-stone-400"
@@ -747,8 +795,10 @@ export function RetroBoard({ initialSessionId }: RetroBoardProps) {
             <span className="rounded-md bg-white px-3 py-2 text-sm font-semibold text-stone-700 shadow-sm">
               {statusText}
             </span>
-            <span className="font-mono text-5xl font-semibold tabular-nums text-stone-950">
-              {session?.status === "running"
+            <span className={session?.timerEnabled === false ? "text-3xl font-semibold text-stone-950" : "font-mono text-5xl font-semibold tabular-nums text-stone-950"}>
+              {session?.timerEnabled === false
+                ? "No timer"
+                : session?.status === "running"
                 ? formatRemaining(remainingMs)
                 : `${durationMinutes}:00`}
             </span>
@@ -756,6 +806,9 @@ export function RetroBoard({ initialSessionId }: RetroBoardProps) {
         </div>
 
         <p className="text-sm font-medium text-stone-600">
+          {session?.status === "idle" && canAddNotes
+            ? "Add and edit items now, then start the session when your team is ready. "
+            : ""}
           Sessions are stored for 30 days, then expire automatically.
         </p>
 

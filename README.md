@@ -2,7 +2,9 @@
 
 A Next.js sprint retrospective app backed by Redis. Each board lives under a shareable session URL, with a configurable timer and four note columns: went well, needs improvement, action items, and kudos.
 
-Notes can only be added while the timer is running. The UI disables note entry before and after the timer, and the API enforces the same rule server-side.
+When creating a session, choose a timed session or **No timer**. Enable **Allow notes before starting** to prepare and edit items before a timed session begins. Untimed sessions always allow advance notes and run until someone selects **End session**. Prepared items stay on the board when the session starts.
+
+Timed sessions without advance notes accept new notes only while the timer is running. After a session ends, new notes are closed except for action items, which can be added at any time. Existing notes can always be edited or deleted. The UI and API enforce the same collection rules.
 
 Sessions are stored in Redis for 30 days. Boards can be exported offline with the Export PDF button, which downloads a PDF snapshot.
 
