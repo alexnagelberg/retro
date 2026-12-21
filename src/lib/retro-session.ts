@@ -57,6 +57,40 @@ async function getRedis() {
   }
 }
 
+export async function checkRedisHealth() {
+  const startedAt = performance.now();
+  // Isolate probes so a timed-out check can close its socket without
+  // interrupting session requests or leaving pending PINGs behind.
+  const client = createClient({
+    url: redisUrl,
+    socket: { connectTimeout: 1000, reconnectStrategy: false },
+  });
+  client.on("error", () => {});
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+
+  try {
+    const reply = await Promise.race([
+      client.connect().then(() => client.ping()),
+      new Promise<never>((_, reject) => {
+        timeout = setTimeout(() => reject(new Error("Health check timed out")), 2000);
+      }),
+    ]);
+
+    return {
+      status: reply === "PONG" ? ("up" as const) : ("down" as const),
+      latencyMs: Math.round((performance.now() - startedAt) * 100) / 100,
+    };
+  } catch {
+    return {
+      status: "down" as const,
+      latencyMs: Math.round((performance.now() - startedAt) * 100) / 100,
+    };
+  } finally {
+    clearTimeout(timeout);
+    if (client.isOpen) client.destroy();
+  }
+}
+
 function sessionKey(sessionId: string) {
   return `retro:session:${sessionId}`;
 }

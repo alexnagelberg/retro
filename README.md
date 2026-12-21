@@ -36,6 +36,24 @@ npm run dev
 
 Open [http://localhost:3000](http://localhost:3000). Create a new session from the start screen, or open a shared link such as `http://localhost:3000/team-alpha-retro`.
 
+## Health check
+
+`GET /api/health` returns JSON with an overall `status` (`healthy` or
+`unhealthy`), UTC `timestamp`, process `uptimeSeconds`, `responseTimeMs`, process
+memory usage in bytes (`rssBytes`, `heapUsedBytes`, `heapTotalBytes`, and
+`externalBytes`), and `checks.redis` (`status`: `up` or `down`, and `latencyMs`).
+Redis latency includes connection setup when needed. The check uses a read-only
+`PING`, with a one-second connection timeout and a two-second overall deadline.
+
+Responses use HTTP **200** when Redis responds successfully and **503** when it
+fails or times out, with `Cache-Control: no-store`. Error details and connection
+credentials are not included. Uptime and memory describe the serving Node.js
+process; on serverless deployments, these are per instance.
+
+```bash
+curl -i http://localhost:3000/api/health
+```
+
 ## Scripts
 
 ```bash
